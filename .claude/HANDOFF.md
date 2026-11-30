@@ -206,4 +206,4 @@
 - Stripe test mode holds old incomplete PaymentIntents from critiques; harmless.
 
 ---
-_Last updated: 2026-11-30 by terminal CLI Claude Code (committed + pushed checkout fitting slot, stock, admin release, plate lookup)._
+_Last updated: 2026-11-30 by terminal CLI Claude Code (pushed checkout/stock work; deleted dead apps/customer/lib/auth-edge.ts which had a hardcoded fallback JWT secret)._
