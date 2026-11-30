@@ -42,7 +42,7 @@ export function OrdersPage({ ctx }: { ctx: Ctx; nav?: any }) {
       await adminFetch(`/api/admin/orders/${order.id}`, "PATCH", { status: status.toUpperCase() });
       toast({ kind: "ok", title: "Order updated", body: `${order.ref} is now ${status}.` });
       await ctx.refetch?.();
-      setManage({ ...order, status });
+      setManage({ ...order, status, ...(status === "cancelled" ? { fitting: null } : {}) });
     } catch (e: any) {
       toast({ kind: "err", title: "Couldn't update order", body: e?.message || "Please try again." });
     } finally { setBusy(false); }
@@ -104,7 +104,7 @@ export function OrdersPage({ ctx }: { ctx: Ctx; nav?: any }) {
                     <td><span className="mono" style={{ fontSize: 12.5, fontWeight: 700 }}>{o.ref}</span></td>
                     <td><div className="cell-main">{o.customer}</div><div className="cell-sub">{o.email}</div></td>
                     <td className="muted" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{o.items}</td>
-                    <td className="nowrap muted">{o.store}</td>
+                    <td className="nowrap"><div className="muted">{o.store}</div>{o.fitting && <div className="cell-sub">Fitting {o.fitting}</div>}</td>
                     <td className="muted nowrap">{o.date}</td>
                     <td className="mono cell-main">${o.total.toLocaleString()}</td>
                     <td><span className={"badge dotless " + (ORDER_TINT[o.status] || "")}>{prettyStatus(o.status)}</span></td>
@@ -126,6 +126,13 @@ export function OrdersPage({ ctx }: { ctx: Ctx; nav?: any }) {
             <div className="field"><label>Total</label><div className="mono" style={{ fontSize: 16, fontWeight: 800 }}>£{manage.total.toFixed(2)}</div></div>
             <div className="field"><label>Payment</label><div><span className={"badge dotless " + (PAY_TINT[manage.paymentStatus] || "")}>{prettyStatus(manage.paymentStatus || "unpaid")}</span></div></div>
           </div>
+          <div className="field"><label>Fitting</label><div style={{ fontSize: 13.5, color: "var(--ink-2)" }}>{manage.fitting ? `${manage.store} · ${manage.fitting}` : "No bay booked (pickup, or fitting not chosen)"}</div></div>
+          {manage.notes && (
+            <div className="field"><label>Notes</label><div style={{ fontSize: 13, color: "var(--ink-2)", whiteSpace: "pre-line" }}>{manage.notes}</div></div>
+          )}
+          {manage.status === "cancelled" && (
+            <div className="role-banner" style={{ marginBottom: 8 }}><Icon name="info" /><span>Cancelled: its fitting bay was freed and its stock put back.</span></div>
+          )}
 
           <div className="field" style={{ marginTop: 6 }}>
             <label>Fulfilment status</label>
@@ -134,7 +141,7 @@ export function OrdersPage({ ctx }: { ctx: Ctx; nav?: any }) {
             ) : (
               <div className="tabs" style={{ marginTop: 4, flexWrap: "wrap" }}>
                 {ORDER_FLOW.map((s) => (
-                  <button key={s} className={manage.status === s ? "on" : ""} disabled={busy || manage.status === s} onClick={() => changeStatus(manage, s)}>{prettyStatus(s)}</button>
+                  <button key={s} className={manage.status === s ? "on" : ""} disabled={busy || manage.status === s || manage.status === "cancelled"} onClick={() => changeStatus(manage, s)}>{prettyStatus(s)}</button>
                 ))}
               </div>
             )}

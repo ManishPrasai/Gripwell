@@ -1,7 +1,7 @@
 // Slot generation checks. Run: npm test -w customer
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { freeSlots, nextFree, londonNow, addDays, dayLabel, bayStatus } from './fitting-slots.ts'
+import { freeSlots, nextFree, londonNow, addDays, dayLabel, bayStatus, claimTime } from './fitting-slots.ts'
 
 const WEEKDAY = { open: '08:00', close: '17:30', closed: false }
 
@@ -70,4 +70,15 @@ test('bays column: free count, last bay, full today, full this week', () => {
   assert.equal(bayStatus({ time: '15:00', day: 'Today', free: 1, leftToday: 1 }), 'Last bay')
   assert.equal(bayStatus({ time: '08:00', day: 'Tomorrow', free: 2, leftToday: 0 }), 'Full today')
   assert.equal(bayStatus({ time: null, day: null, free: 0, leftToday: 0 }), 'Full this week')
+})
+
+test('claimTime: keeps the chosen start, else the next free one that day, else null', () => {
+  // Both bays busy 09:00–10:00, so 08:30 and 09:00 and 09:30 are full; 10:00 is free.
+  const busy = ['09:00', '09:00']
+  assert.equal(claimTime({ hours: WEEKDAY, bookings: [], want: '09:00' }), '09:00')
+  assert.equal(claimTime({ hours: WEEKDAY, bookings: busy, want: '09:00' }), '10:00')
+  assert.equal(claimTime({ hours: WEEKDAY, bookings: busy, want: '08:30' }), '10:00')
+  // The last start of the day taken twice over: nothing later that day.
+  assert.equal(claimTime({ hours: WEEKDAY, bookings: ['16:30', '16:30'], want: '16:30' }), null)
+  assert.equal(claimTime({ hours: { open: '00:00', close: '00:00', closed: true }, bookings: [], want: '09:00' }), null)
 })

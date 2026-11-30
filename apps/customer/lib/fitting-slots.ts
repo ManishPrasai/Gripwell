@@ -102,6 +102,18 @@ export function nextFree(opts: {
   return null
 }
 
+/**
+ * The start to book for a paid order: the time the customer chose if a bay is
+ * still free then, else the next free start later that day (someone paid for
+ * the last bay first), else null. No lead time: they chose it before paying.
+ */
+export function claimTime(opts: { hours?: DayHours; bookings: string[]; blocked?: Set<string>; want: string }): string | null {
+  const free = freeSlots({ hours: opts.hours, bookings: opts.bookings, blocked: opts.blocked })
+  return free.find(s => s.time === opts.want)?.time
+    ?? free.find(s => toMin(s.time) > toMin(opts.want))?.time
+    ?? null
+}
+
 /** The board's Bays column, in the words a driver would use. */
 export function bayStatus(r: { time: string | null; day: string | null; free: number; leftToday: number }): string {
   if (!r.time)           return 'Full this week'

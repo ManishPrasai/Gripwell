@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { money, quoteOrder } from '@/lib/fitting'
 import type { Board } from '@/lib/fitting-board'
 import type { Car, StockedSize } from '@/lib/catalogue'
+import { matchCar, normalisePlate, type PlateVehicle } from '@/lib/plate'
 import FittingBoard from './FittingBoard'
 import s from './HomeFinder.module.css'
 
@@ -14,6 +15,7 @@ import s from './HomeFinder.module.css'
 type Mode = 'size' | 'car'
 const uniq = <T,>(xs: T[]) => [...new Set(xs)]
 const carName = (c: Car) => `${c.make} ${c.model} ${c.variant}`
+const title = (s: string) => s.toLowerCase().replace(/(^|[\s-])\S/g, m => m.toUpperCase())
 
 export default function HomeFinder({ board, sizes, cars, children }: {
   board: Board | null
@@ -31,7 +33,40 @@ export default function HomeFinder({ board, sizes, cars, children }: {
   const [carKey, setCarKey]   = useState('')   // index into cars
   const [year, setYear]       = useState('')
   const [error, setError]     = useState<string | null>(null)
+  const [plate, setPlate]     = useState('')
+  const [plateBusy, setPlateBusy] = useState(false)
+  const [plateMsg, setPlateMsg]   = useState<{ ok: boolean; text: string } | null>(null)
   const firstRef = useRef<HTMLSelectElement>(null)
+
+  // Plate → make/model/year from the plate API → our car list fills the selects.
+  async function lookUpPlate() {
+    const reg = normalisePlate(plate)
+    if (!reg) { setPlateMsg({ ok: false, text: 'Enter your number plate, for example AB12 CDE.' }); return }
+    setPlateBusy(true); setPlateMsg(null); setError(null)
+    try {
+      const res = await fetch(`/api/vehicle/plate?reg=${reg}`)
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) { setPlateMsg({ ok: false, text: body.error ?? 'Plate lookup failed. Choose your car below.' }); return }
+      const v = body as PlateVehicle
+      const i = matchCar(cars, v)
+      const found = [v.year, title(v.make), v.model && title(v.model)].filter(Boolean).join(' ')
+      if (i === null) {
+        setPlateMsg({ ok: false, text: `Found a ${found}, but we don’t hold its tyre size yet. Search by the size on your tyre’s sidewall.` })
+        return
+      }
+      const c = cars[i]
+      setMake(c.make); setCarKey(String(i))
+      const yearKnown = v.year != null && c.years.includes(v.year)
+      setYear(yearKnown ? String(v.year) : '')
+      setPlateMsg({ ok: true, text: yearKnown
+        ? `Found your ${found}.`
+        : `Found your ${title(v.make)} ${c.model}. Choose the year below.` })
+    } catch {
+      setPlateMsg({ ok: false, text: 'Plate lookup failed. Choose your car below.' })
+    } finally {
+      setPlateBusy(false)
+    }
+  }
 
   // Size options narrow as you go, so every combination offered is in stock.
   const widths   = uniq(sizes.map(x => x.width))
@@ -113,6 +148,23 @@ export default function HomeFinder({ board, sizes, cars, children }: {
               </Field>
             </div>
           ) : (
+            <>
+            <div className={s.field}>
+              <label htmlFor={`${id}-reg`}>Number plate</label>
+              <div className={s.plate}>
+                <input id={`${id}-reg`} className={s.plateInput} value={plate} maxLength={10}
+                  autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="AB12 CDE"
+                  aria-describedby={`${id}-regmsg`} aria-invalid={plateMsg ? !plateMsg.ok : undefined}
+                  onChange={e => { setPlate(e.target.value.toUpperCase()); setPlateMsg(null) }}
+                  onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); lookUpPlate() } }} />
+                <button type="button" className={s.plateGo} onClick={lookUpPlate} disabled={plateBusy} aria-busy={plateBusy}>
+                  {plateBusy ? 'Finding…' : 'Find car'}
+                </button>
+              </div>
+              <p id={`${id}-regmsg`} role="status" className={plateMsg && !plateMsg.ok ? s.plateBad : s.plateMsg}>
+                {plateMsg?.text ?? 'Or choose your car below.'}
+              </p>
+            </div>
             <div className={s.fields}>
               <Field label="Make" id={`${id}-mk`}>
                 <select ref={firstRef} id={`${id}-mk`} value={make} aria-describedby={describe} aria-invalid={!!error && !make}
@@ -140,6 +192,7 @@ export default function HomeFinder({ board, sizes, cars, children }: {
                 </select>
               </Field>
             </div>
+            </>
           )}
 
           {error && <p id={errId} className={s.error}>{error}</p>}

@@ -4,6 +4,7 @@ import { Suspense, useState, useEffect } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { money } from '../../../../lib/fitting'
+import { STORES } from '../../../../lib/stores'
 
 // ── Order progress steps ──────────────────────────────────────────────────────
 const STEPS = [
@@ -20,10 +21,21 @@ function ConfirmationContent() {
   const totalStr    = params.get('total')
   const total       = totalStr ? parseFloat(totalStr) : null
   const orderDate   = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
+  // The fitting appointment the order recorder booked (lib/record-order.ts).
+  const fitDate     = params.get('fitDate')
+  const fitTime     = params.get('fitTime')
+  const fitMoved    = params.get('moved') === '1'
+  const fitLost     = params.get('fitLost') === '1'
+  const fitDay      = fitDate && /^\d{4}-\d{2}-\d{2}$/.test(fitDate)
+    ? new Date(`${fitDate}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' })
+    : null
 
   const [store, setStore] = useState({ name: 'Gripwell Camden', address: '14 Kentish Town Rd, Camden NW1 9NX', phone: '+44 20 7946 0101' })
 
   useEffect(() => {
+    // The branch the order was recorded at wins over whatever the basket last saved.
+    const booked = STORES.find(b => b.name === params.get('branch'))
+    if (booked) { setStore({ name: booked.name, address: `${booked.address}, ${booked.suburb}`, phone: booked.tel }); return }
     try {
       const raw = localStorage.getItem('gw_selected_store')
       if (raw) {
@@ -35,7 +47,7 @@ function ConfirmationContent() {
         })
       }
     } catch {}
-  }, [])
+  }, [params])
 
   return (
     <main style={{ background: '#1A1D23', minHeight: '100vh', paddingTop: '40px', paddingBottom: '80px', color: '#FAF9F5' }}>
@@ -78,8 +90,11 @@ function ConfirmationContent() {
           fontFamily: 'var(--gw-font)', fontSize: '16px',
           color: '#7BA88A', maxWidth: '480px', margin: '0 auto 32px', lineHeight: 1.8,
         }}>
-          Your tyres are on their way to the fitting station.
-          We&apos;ll call you when they arrive to book your fitting appointment.
+          {fitDay && fitTime
+            ? <>Your fitting bay is booked for {fitDay} at {fitTime}. Bring your car to the branch.</>
+            : fitLost
+              ? <>Your order is paid. The branch will call you to book a fitting time.</>
+              : <>Your order is paid. We&apos;ll call you when it&apos;s ready to collect.</>}
         </p>
 
         {/* Order reference pill */}
@@ -194,23 +209,33 @@ function ConfirmationContent() {
             <span style={{ fontFamily: 'var(--gw-font)', fontSize: '13px', color: '#7BA88A' }}>{store.phone}</span>
           </div>
 
-          {/* Delivery info badge */}
+          {/* Fitting appointment (or what happens next) */}
           <div style={{
             background: 'rgba(25,210,106,0.05)',
             border: '1px solid rgba(25,210,106,0.14)',
             borderRadius: '12px', padding: '14px 16px',
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-              <i className="ti ti-truck" style={{ fontSize: '15px', color: '#19D26A' }} aria-hidden="true" />
+              <i className={`ti ${fitDay ? 'ti-calendar-check' : 'ti-phone'}`} style={{ fontSize: '15px', color: '#19D26A' }} aria-hidden="true" />
               <span style={{ fontFamily: 'var(--gw-font)', fontWeight: 700, fontSize: '13px', color: '#19D26A' }}>
-                Free delivery to store
+                {fitDay && fitTime ? 'Fitting booked' : fitLost ? 'We’ll call you to book fitting' : 'Ready to collect'}
               </span>
             </div>
-            <p style={{ fontFamily: 'var(--gw-font)', fontSize: '12px', color: '#5A8066', margin: 0, lineHeight: 1.65 }}>
-              Tyres typically arrive within{' '}
-              <strong style={{ color: '#7BA88A' }}>2–3 business days</strong>.
-              We&apos;ll call you to confirm your fitting appointment.
-            </p>
+            {fitDay && fitTime ? (
+              <p style={{ fontFamily: 'var(--gw-font)', fontSize: '13px', color: '#D4E8DA', margin: 0, lineHeight: 1.65 }}>
+                <strong style={{ color: '#FAF9F5', fontSize: '15px' }}>{fitDay}, {fitTime}</strong><br />
+                Bring your car to the branch. Fitting and balancing take about an hour.
+                {fitMoved && <><br /><span style={{ color: '#FFB38F' }}>The time you picked was taken while you were paying, so we booked the next free bay that day.</span></>}
+              </p>
+            ) : fitLost ? (
+              <p style={{ fontFamily: 'var(--gw-font)', fontSize: '13px', color: '#D4E8DA', margin: 0, lineHeight: 1.65 }}>
+                The last bay that day was taken while you were paying. The branch will call you to book another time.
+              </p>
+            ) : (
+              <p style={{ fontFamily: 'var(--gw-font)', fontSize: '13px', color: '#D4E8DA', margin: 0, lineHeight: 1.65 }}>
+                We&apos;ll call you when your order is ready to collect.
+              </p>
+            )}
           </div>
         </div>
       </div>

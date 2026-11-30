@@ -3,7 +3,7 @@ import { STORES } from './stores'
 import { fittingRate, isVehicleType, type VehicleType } from './fitting'
 import {
   DAY_NAMES, LEAD_MIN, addDays, dayLabel, freeSlots, londonNow, nextFree, weekdayOf,
-  type DayHours, type LondonNow,
+  type DayHours, type FreeSlot, type LondonNow,
 } from './fitting-slots'
 
 /* ── The departure board's data: the next free fitting bay at each branch ── */
@@ -22,64 +22,107 @@ export interface BoardRow {
 
 export interface Board { now: LondonNow; rows: BoardRow[] }
 
-const LOOKAHEAD_DAYS = 7
+export const LOOKAHEAD_DAYS = 7
 const iso = (d: Date) => d.toISOString().slice(0, 10)
 
-export async function loadBoard(vehicle: VehicleType = 'passenger', at: Date = new Date()): Promise<Board> {
-  const now   = londonNow(at)
-  const from  = new Date(`${now.date}T00:00:00Z`)
-  const until = new Date(`${addDays(now.date, LOOKAHEAD_DAYS)}T00:00:00Z`)
+/* ── What's already booked, shared by the board, the checkout picker and the
+   order recorder so all three agree on which bays are free. `db` may be a
+   transaction client, so the recorder reads under its lock. ── */
+type Db = Pick<typeof prisma, 'appointment' | 'guestAppointment' | 'appointmentSlot'>
 
-  const stores = await prisma.store.findMany({
-    where:  { slug: { in: STORES.map(s => s.id) }, isActive: true, deletedAt: null },
-    select: {
-      id: true, slug: true,
-      hours:         { select: { dayOfWeek: true, openTime: true, closeTime: true, isClosed: true } },
-      fittingPrices: { select: { vehicleType: true, price: true } },
-    },
-  })
-  const ids = stores.map(s => s.id)
-  const inRange = { gte: from, lt: until }
+export interface Booked {
+  bookingsOn: (storeId: string, date: string) => string[]
+  blockedOn:  (storeId: string, date: string) => Set<string>
+}
 
+export async function loadBooked(db: Db, storeIds: string[], fromDate: string, untilDate: string): Promise<Booked> {
+  const inRange = { gte: new Date(`${fromDate}T00:00:00Z`), lt: new Date(`${untilDate}T00:00:00Z`) }
   const [appointments, guests, blocked] = await Promise.all([
-    prisma.appointment.findMany({
-      where:  { storeId: { in: ids }, date: inRange, status: { notIn: ['CANCELLED'] } },
+    db.appointment.findMany({
+      where:  { storeId: { in: storeIds }, date: inRange, status: { notIn: ['CANCELLED'] } },
       select: { storeId: true, date: true, timeSlot: true },
     }),
-    prisma.guestAppointment.findMany({
-      where:  { storeId: { in: ids }, status: { not: 'cancelled' }, appointmentSlot: { date: inRange } },
+    db.guestAppointment.findMany({
+      where:  { storeId: { in: storeIds }, status: { not: 'cancelled' }, appointmentSlot: { date: inRange } },
       select: { storeId: true, appointmentSlot: { select: { date: true, time: true } } },
     }),
-    prisma.appointmentSlot.findMany({
-      where:  { storeId: { in: ids }, date: inRange, isAvailable: false },
+    db.appointmentSlot.findMany({
+      where:  { storeId: { in: storeIds }, date: inRange, isAvailable: false },
       select: { storeId: true, date: true, time: true },
     }),
   ])
 
-  // storeId → date → start times
-  const bookings = new Map<string, Map<string, string[]>>()
-  const push = (storeId: string, date: string, time: string) => {
-    const byDate = bookings.get(storeId) ?? new Map<string, string[]>()
-    byDate.set(date, [...(byDate.get(date) ?? []), time])
-    bookings.set(storeId, byDate)
-  }
-  for (const a of appointments) push(a.storeId, iso(a.date), a.timeSlot)
-  for (const g of guests) push(g.storeId, iso(g.appointmentSlot.date), g.appointmentSlot.time)
+  const bookings = new Map<string, string[]>()   // `${storeId}|${date}` → start times
+  const push = (k: string, time: string) => bookings.set(k, [...(bookings.get(k) ?? []), time])
+  for (const a of appointments) push(`${a.storeId}|${iso(a.date)}`, a.timeSlot)
+  for (const g of guests) push(`${g.storeId}|${iso(g.appointmentSlot.date)}`, g.appointmentSlot.time)
 
-  const off = new Map<string, Set<string>>()   // `${storeId}|${date}` → times
+  const off = new Map<string, Set<string>>()     // `${storeId}|${date}` → times the branch switched off
   for (const b of blocked) {
     const k = `${b.storeId}|${iso(b.date)}`
     off.set(k, (off.get(k) ?? new Set()).add(b.time))
   }
 
+  return {
+    bookingsOn: (storeId, date) => bookings.get(`${storeId}|${date}`) ?? [],
+    blockedOn:  (storeId, date) => off.get(`${storeId}|${date}`) ?? new Set(),
+  }
+}
+
+export function hoursByWeekday(rows: { dayOfWeek: string; openTime: string; closeTime: string; isClosed: boolean }[]) {
+  const hours = new Map<number, DayHours>()
+  for (const h of rows) {
+    const wd = DAY_NAMES.indexOf(h.dayOfWeek as typeof DAY_NAMES[number])
+    if (wd >= 0) hours.set(wd, { open: h.openTime, close: h.closeTime, closed: h.isClosed })
+  }
+  return hours
+}
+
+const HOURS_SELECT = { select: { dayOfWeek: true, openTime: true, closeTime: true, isClosed: true } } as const
+
+/* ── The checkout picker: every free start at one branch, day by day. ── */
+export interface PickerDay { date: string; label: string; slots: FreeSlot[] }
+
+export async function loadStoreDays(storeId: string, at: Date = new Date()): Promise<{ now: LondonNow; days: PickerDay[] } | null> {
+  const now = londonNow(at)
+  const store = await prisma.store.findFirst({
+    where:  { id: storeId, isActive: true, deletedAt: null },
+    select: { id: true, hours: HOURS_SELECT },
+  })
+  if (!store) return null
+  const hours  = hoursByWeekday(store.hours)
+  const booked = await loadBooked(prisma, [store.id], now.date, addDays(now.date, LOOKAHEAD_DAYS))
+  const days: PickerDay[] = []
+  for (let i = 0; i < LOOKAHEAD_DAYS; i++) {
+    const date = addDays(now.date, i)
+    const slots = freeSlots({
+      hours:     hours.get(weekdayOf(date)),
+      bookings:  booked.bookingsOn(store.id, date),
+      blocked:   booked.blockedOn(store.id, date),
+      notBefore: i === 0 ? now.minutes + LEAD_MIN : 0,
+    })
+    if (slots.length) days.push({ date, label: dayLabel(date, now.date), slots })
+  }
+  return { now, days }
+}
+
+export async function loadBoard(vehicle: VehicleType = 'passenger', at: Date = new Date()): Promise<Board> {
+  const now   = londonNow(at)
+
+  const stores = await prisma.store.findMany({
+    where:  { slug: { in: STORES.map(s => s.id) }, isActive: true, deletedAt: null },
+    select: {
+      id: true, slug: true,
+      hours:         HOURS_SELECT,
+      fittingPrices: { select: { vehicleType: true, price: true } },
+    },
+  })
+  const booked = await loadBooked(prisma, stores.map(s => s.id), now.date, addDays(now.date, LOOKAHEAD_DAYS))
+
   const rows: BoardRow[] = STORES.flatMap(s => {
     const db = stores.find(d => d.slug === s.id)
     if (!db) return []
-    const hours = new Map<number, DayHours>()
-    for (const h of db.hours) {
-      const wd = DAY_NAMES.indexOf(h.dayOfWeek as typeof DAY_NAMES[number])
-      if (wd >= 0) hours.set(wd, { open: h.openTime, close: h.closeTime, closed: h.isClosed })
-    }
+    const hours = hoursByWeekday(db.hours)
     const prices: Partial<Record<VehicleType, number>> = {}
     for (const p of db.fittingPrices) if (isVehicleType(p.vehicleType)) prices[p.vehicleType] = Number(p.price)
 
@@ -87,13 +130,13 @@ export async function loadBoard(vehicle: VehicleType = 'passenger', at: Date = n
       now,
       days:       LOOKAHEAD_DAYS,
       hoursFor:   wd => hours.get(wd),
-      bookingsOn: date => bookings.get(db.id)?.get(date) ?? [],
-      blockedOn:  date => off.get(`${db.id}|${date}`) ?? new Set(),
+      bookingsOn: date => booked.bookingsOn(db.id, date),
+      blockedOn:  date => booked.blockedOn(db.id, date),
     })
     const leftToday = freeSlots({
       hours:     hours.get(weekdayOf(now.date)),
-      bookings:  bookings.get(db.id)?.get(now.date) ?? [],
-      blocked:   off.get(`${db.id}|${now.date}`),
+      bookings:  booked.bookingsOn(db.id, now.date),
+      blocked:   booked.blockedOn(db.id, now.date),
       notBefore: now.minutes + LEAD_MIN,
     }).length
     return [{

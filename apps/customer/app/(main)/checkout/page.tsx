@@ -17,14 +17,25 @@ const UK_COUNTIES = ['Greater London', 'Surrey', 'Kent', 'Essex', 'Hertfordshire
 // Full UK postcode, e.g. NW1 9NX, SW1A 1AA, E1 6RL (space optional).
 const UK_POSTCODE = /^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$/i
 
-const DEFAULT_STORE = {
-  name:    'Gripwell Camden',
-  address: '14 Kentish Town Rd',
-  state:   'Camden NW1 9NX',
-  phone:   '+442079460101',
-}
+interface ChosenStore { name: string; address: string; state: string; phone: string }
 
-type Step = 1 | 2 | 3
+type Step = 1 | 2 | 3 | 4   // contact, billing, fitting time (fit only), payment
+
+interface SlotDay { date: string; label: string; slots: { time: string; free: number }[] }
+/** What /api/checkout/success answers; the confirmation page shows the fitting slot from it. */
+interface PlacedOrder {
+  orderNumber: string; total: number; fittingLost?: boolean
+  fitting?: { storeName: string; date: string; time: string; moved: boolean } | null
+}
+const confirmationUrl = (d: PlacedOrder, fallbackTotal: number) => {
+  const q = new URLSearchParams({ order: d.orderNumber, total: Number(d.total ?? fallbackTotal).toFixed(2) })
+  if (d.fitting) {
+    q.set('fitDate', d.fitting.date); q.set('fitTime', d.fitting.time); q.set('branch', d.fitting.storeName)
+    if (d.fitting.moved) q.set('moved', '1')
+  }
+  if (d.fittingLost) q.set('fitLost', '1')
+  return `/checkout/confirmation?${q}`
+}
 
 // ── Shared styles ────────────────────────────────────────────────────────────
 const field: React.CSSProperties = {
@@ -39,6 +50,15 @@ const lbl: React.CSSProperties = {
   fontFamily: 'var(--gw-font)', fontSize: '12px',
   fontWeight: 600, color: '#666', marginBottom: '6px',
 }
+
+// Day / time choices: real radios, styled as buttons. 44px tall for thumbs.
+const srOnly: React.CSSProperties = { position: 'absolute', opacity: 0, width: 1, height: 1, margin: 0, pointerEvents: 'none' }
+const chip = (on: boolean): React.CSSProperties => ({
+  position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center',
+  minHeight: '44px', padding: '6px 14px', flexShrink: 0, borderRadius: '10px', cursor: 'pointer',
+  border: `1.5px solid ${on ? '#1A1A1A' : '#D8D8D8'}`, background: on ? '#1A1A1A' : '#fff', color: on ? '#fff' : '#1A1A1A',
+  fontFamily: 'var(--gw-font)', fontWeight: 700, fontSize: '14px', whiteSpace: 'nowrap',
+})
 
 // ── Brand logo with error fallback ───────────────────────────────────────────
 function BrandLogo({ src, brand }: { src: string; brand: string }) {
@@ -133,7 +153,7 @@ function StripePaymentForm({
   notes,
   paymentIntentId,
 }: {
-  onSuccess:      (orderNumber: string, orderTotal: number) => void
+  onSuccess:      (order: PlacedOrder) => void
   total:          number
   billingDetails: StripeBillingDetails
   notes:          string
@@ -175,12 +195,12 @@ function StripePaymentForm({
         return
       }
 
-      let ck: { email?: string; name?: string; storeName?: string } = {}
+      let ck: { email?: string; name?: string; phone?: string; storeName?: string } = {}
       try { ck = JSON.parse(localStorage.getItem('gw_checkout') || '{}') } catch {}
       const res  = await fetch('/api/checkout/success', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ paymentIntentId: paymentIntent?.id ?? null, email: ck.email, name: ck.name, storeName: ck.storeName, notes }),
+        body:    JSON.stringify({ paymentIntentId: paymentIntent?.id ?? null, email: ck.email, name: ck.name, phone: ck.phone, storeName: ck.storeName, notes }),
       })
       const data = await res.json()
 
@@ -189,7 +209,7 @@ function StripePaymentForm({
         return
       }
 
-      onSuccess(data.orderNumber, data.total ?? total)
+      onSuccess(data as PlacedOrder)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       setPayError(msg || 'Payment failed. Please try again.')
@@ -267,7 +287,7 @@ export default function CheckoutPage() {
   const [payIntentError,   setPayIntentError]   = useState<string | null>(null)
 
   // Selected fitting store (read from cart localStorage)
-  const [selectedStore, setSelectedStore] = useState(DEFAULT_STORE)
+  const [selectedStore, setSelectedStore] = useState<ChosenStore | null>(null)
 
   useEffect(() => {
     try {
@@ -294,6 +314,14 @@ export default function CheckoutPage() {
   // Totals returned by the server when the PaymentIntent is created: exactly what Stripe charges.
   const [charged,     setCharged]     = useState<CartTotals | null>(null)
 
+  // Step 3 — fitting time at the chosen branch (same free bays as the home board)
+  const [fitStoreId,  setFitStoreId]  = useState('')
+  const [slotDays,    setSlotDays]    = useState<SlotDay[] | null>(null)
+  const [slotLoading, setSlotLoading] = useState(false)
+  const [slotError,   setSlotError]   = useState<string | null>(null)
+  const [fitDay,      setFitDay]      = useState('')
+  const [fitTime,     setFitTime]     = useState('')
+
   useEffect(() => {
     try {
       const raw = JSON.parse(localStorage.getItem('gw_fitting') || '{}')
@@ -301,6 +329,7 @@ export default function CheckoutPage() {
       setVehicleType(isVehicleType(raw.vehicleType) ? raw.vehicleType : 'passenger')
       setFitCount(Number.isFinite(raw.fitCount) ? raw.fitCount : null)
       setCartRate(Number.isFinite(raw.rate) ? raw.rate : null)
+      setFitStoreId(typeof raw.storeId === 'string' ? raw.storeId : '')
     } catch {}
   }, [cartCount])
 
@@ -321,19 +350,17 @@ export default function CheckoutPage() {
     if (status === 'succeeded' && piId) {
       // Redirect-based method (PayPal / Clearpay / Klarna) returned successfully.
       // Call the success route to record the order, then navigate to confirmation.
-      let ck: { email?: string; name?: string; storeName?: string } = {}
+      let ck: { email?: string; name?: string; phone?: string; storeName?: string } = {}
       try { ck = JSON.parse(localStorage.getItem('gw_checkout') || '{}') } catch {}
       fetch('/api/checkout/success', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ paymentIntentId: piId, email: ck.email, name: ck.name, storeName: ck.storeName }),
+        body:    JSON.stringify({ paymentIntentId: piId, email: ck.email, name: ck.name, phone: ck.phone, storeName: ck.storeName }),
       })
         .then(r => r.json())
         .then(data => {
           clearCart()
-          router.push(
-            `/checkout/confirmation?order=${encodeURIComponent(data.orderNumber)}&total=${Number(data.total ?? 0).toFixed(2)}`,
-          )
+          router.push(confirmationUrl(data as PlacedOrder, 0))
         })
         .catch(() =>
           setRedirectBanner({ ok: false, msg: 'Payment succeeded but we could not record your order. Please contact us.' }),
@@ -373,7 +400,7 @@ export default function CheckoutPage() {
   }
 
   // ── Fetch Stripe PaymentIntent when advancing to Step 3 ───────────────────
-  async function advanceToPayment() {
+  function continueFromBilling() {
     if (!billing.street.trim() || !billing.city.trim()) {
       setPayIntentError('Enter your street address and town or city.')
       return
@@ -382,6 +409,34 @@ export default function CheckoutPage() {
       setPayIntentError('Enter a full UK postcode, for example NW1 9NX.')
       return
     }
+    setPayIntentError(null)
+    if (isFit) { setStep(3); loadSlots() } else advanceToPayment()
+  }
+
+  async function loadSlots() {
+    setSlotError(null)
+    if (!fitStoreId) { setSlotDays([]); setSlotError('Choose a branch in your basket first.'); return }
+    setSlotLoading(true)
+    try {
+      const res  = await fetch(`/api/fitting/slots?store=${encodeURIComponent(fitStoreId)}`, { cache: 'no-store' })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? 'Could not load fitting times.')
+      const days: SlotDay[] = data.days
+      setSlotDays(days)
+      // Keep the choice while it's still free; otherwise start on the first day with a bay.
+      const day = days.find(d => d.date === fitDay) ?? days[0]
+      setFitDay(day?.date ?? '')
+      setFitTime(t => day?.slots.some(x => x.time === t) ? t : '')
+    } catch (err) {
+      setSlotDays([])
+      setSlotError(err instanceof Error ? err.message : 'Could not load fitting times.')
+    } finally {
+      setSlotLoading(false)
+    }
+  }
+
+  async function advanceToPayment() {
+    if (isFit && (!fitDay || !fitTime)) { setPayIntentError('Choose a fitting time.'); return }
     setPayIntentLoading(true)
     setPayIntentError(null)
     // Persist contact + store for the order confirmation email (survives redirect flows).
@@ -390,6 +445,7 @@ export default function CheckoutPage() {
       try { storeName = (JSON.parse(localStorage.getItem('gw_selected_store') || '{}') as { name?: string }).name || '' } catch {}
       localStorage.setItem('gw_checkout', JSON.stringify({
         email: contact.email, name: `${contact.firstName} ${contact.lastName}`.trim(), storeName,
+        phone: contact.phone.trim() ? `${contact.prefix} ${contact.phone.trim()}` : '',
       }))
     } catch {}
     try {
@@ -399,13 +455,23 @@ export default function CheckoutPage() {
       const res  = await fetch('/api/checkout/create-payment-intent', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ vehicleType: fitting.vehicleType, method: fitting.method, storeId: fitting.storeId, fitCount: fitting.fitCount }),
+        body:    JSON.stringify({
+          vehicleType: fitting.vehicleType, method: fitting.method, storeId: fitting.storeId, fitCount: fitting.fitCount,
+          fitDate: isFit ? fitDay : undefined, fitTime: isFit ? fitTime : undefined,
+        }),
       })
       const data = await res.json()
+      if (!res.ok && data.slotTaken) {
+        // Someone took that bay while this page was open: show today's real times again.
+        await loadSlots()
+        setFitTime('')
+        setPayIntentError(data.error)
+        return
+      }
       if (!res.ok) throw new Error(data.error ?? 'Failed to initialize payment')
       setClientSecret(data.clientSecret)
       if (data.totals) setCharged(data.totals)
-      setStep(3)
+      setStep(4)
     } catch (err) {
       setPayIntentError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
     } finally {
@@ -414,11 +480,9 @@ export default function CheckoutPage() {
   }
 
   // ── Navigate to confirmation page after successful payment + order creation ──
-  function handleSuccess(orderNumber: string, orderTotal: number) {
+  function handleSuccess(order: PlacedOrder) {
     clearCart()
-    router.push(
-      `/checkout/confirmation?order=${encodeURIComponent(orderNumber)}&total=${orderTotal.toFixed(2)}`,
-    )
+    router.push(confirmationUrl(order, total))
   }
 
   // ── Order confirmed screen (fallback — normally replaced by navigation) ────
@@ -431,7 +495,7 @@ export default function CheckoutPage() {
           </div>
           <h1 style={{ fontFamily: 'var(--gw-font)', fontWeight: 800, fontSize: '32px', color: '#1A1A1A', letterSpacing: '-0.02em', marginBottom: '12px' }}>Order Confirmed!</h1>
           <p style={{ fontFamily: 'var(--gw-font)', fontSize: '15px', color: '#666', lineHeight: 1.7, marginBottom: '28px' }}>
-            Thanks for your order. Your items will be delivered directly to <strong>{selectedStore.name}</strong> for fitting. We&apos;ll be in touch shortly.
+            Thanks for your order. Your items will be delivered directly to <strong>{selectedStore?.name ?? 'your Gripwell branch'}</strong> for fitting. We&apos;ll be in touch shortly.
           </p>
           <Link href="/" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: '#FF5A1F', color: '#fff', padding: '13px 28px', borderRadius: '999px', textDecoration: 'none', fontFamily: 'var(--gw-font)', fontWeight: 700, fontSize: '14px' }}>
             Back to home
@@ -590,8 +654,88 @@ export default function CheckoutPage() {
                     </div>
                   )}
 
-                  <OBtn onClick={advanceToPayment} disabled={payIntentLoading}>
+                  <OBtn onClick={continueFromBilling} disabled={payIntentLoading}>
                     {payIntentLoading ? 'Initializing payment…' : (
+                      <>
+                        {isFit ? 'Continue to Fitting Time' : 'Continue to Payment Method'}
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                      </>
+                    )}
+                  </OBtn>
+                </div>
+              </>
+            )}
+          </Card>
+
+          {/* ── Step 3: Fitting time (fit orders only) ── */}
+          {isFit && (
+          <Card>
+            <StepHead
+              icon="ti-calendar-time"
+              title="Fitting Time"
+              sub={step > 3 && fitDay && fitTime
+                ? `${slotDays?.find(d => d.date === fitDay)?.label ?? fitDay}, ${fitTime}${selectedStore ? ` at ${selectedStore.name}` : ''}`
+                : 'Choose when to bring your car in'}
+              active={step === 3}
+              onClick={step > 3 ? () => { setStep(3); loadSlots() } : undefined}
+            />
+            {step === 3 && (
+              <>
+                {divider}
+                <div style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                  {slotLoading && !slotDays ? (
+                    <p style={{ fontFamily: 'var(--gw-font)', fontSize: '14px', color: '#666', margin: 0 }}>Finding free bays…</p>
+                  ) : slotError ? (
+                    <div role="alert" style={{ background: '#FFF2F2', border: '1px solid #FFCDD2', borderRadius: '8px', padding: '12px 16px' }}>
+                      <p style={{ fontFamily: 'var(--gw-font)', fontSize: '13px', color: '#C62828', margin: 0 }}>
+                        {slotError}{' '}
+                        {!fitStoreId && <Link href="/cart" style={{ color: '#C62828', fontWeight: 700 }}>Go to basket</Link>}
+                      </p>
+                    </div>
+                  ) : slotDays && slotDays.length === 0 ? (
+                    <p style={{ fontFamily: 'var(--gw-font)', fontSize: '14px', color: '#444', margin: 0, lineHeight: 1.6 }}>
+                      Every bay at {selectedStore?.name ?? 'this branch'} is booked for the next 7 days.{' '}
+                      <Link href="/cart" style={{ color: '#1A1A1A', fontWeight: 700 }}>Choose another branch</Link> or call{' '}
+                      {selectedStore?.phone || 'the branch'}.
+                    </p>
+                  ) : slotDays && (
+                    <>
+                      <fieldset style={{ border: 0, margin: 0, padding: 0 }}>
+                        <legend style={lbl}>Day{selectedStore ? ` at ${selectedStore.name}` : ''}</legend>
+                        <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '2px' }}>
+                          {slotDays.map(d => (
+                            <label key={d.date} style={chip(fitDay === d.date)}>
+                              <input type="radio" name="fit-day" value={d.date} checked={fitDay === d.date}
+                                onChange={() => { setFitDay(d.date); setFitTime(''); setPayIntentError(null) }} style={srOnly} />
+                              {d.label}
+                            </label>
+                          ))}
+                        </div>
+                      </fieldset>
+                      <fieldset style={{ border: 0, margin: 0, padding: 0 }}>
+                        <legend style={lbl}>Start time (about an hour)</legend>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(84px, 1fr))', gap: '8px' }}>
+                          {(slotDays.find(d => d.date === fitDay)?.slots ?? []).map(t => (
+                            <label key={t.time} style={{ ...chip(fitTime === t.time), flexDirection: 'column', gap: '2px' }}>
+                              <input type="radio" name="fit-time" value={t.time} checked={fitTime === t.time}
+                                onChange={() => { setFitTime(t.time); setPayIntentError(null) }} style={srOnly} />
+                              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{t.time}</span>
+                              {t.free === 1 && <span style={{ fontSize: '11px', fontWeight: 600, opacity: .8 }}>1 bay left</span>}
+                            </label>
+                          ))}
+                        </div>
+                      </fieldset>
+                    </>
+                  )}
+
+                  {payIntentError && (
+                    <div role="alert" style={{ background: '#FFF2F2', border: '1px solid #FFCDD2', borderRadius: '8px', padding: '12px 16px' }}>
+                      <p style={{ fontFamily: 'var(--gw-font)', fontSize: '13px', color: '#C62828', margin: 0 }}>{payIntentError}</p>
+                    </div>
+                  )}
+
+                  <OBtn onClick={advanceToPayment} disabled={payIntentLoading || !fitDay || !fitTime}>
+                    {payIntentLoading ? 'Checking the bay is still free…' : !fitTime ? 'Choose a time to continue' : (
                       <>
                         Continue to Payment Method
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
@@ -602,16 +746,17 @@ export default function CheckoutPage() {
               </>
             )}
           </Card>
+          )}
 
-          {/* ── Step 3: Payment ── */}
+          {/* ── Step 4: Payment ── */}
           <Card>
             <StepHead
               icon="ti-credit-card"
               title="Payment Method"
               sub="Choose a secure payment option"
-              active={step === 3}
+              active={step === 4}
             />
-            {step === 3 && (
+            {step === 4 && (
               <>
                 {divider}
                 <div style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
@@ -759,6 +904,7 @@ export default function CheckoutPage() {
                 </h3>
               </div>
 
+              {selectedStore ? (<>
               <p style={{ fontFamily: 'var(--gw-font)', fontWeight: 700, fontSize: '14px', color: '#1A1A1A', marginBottom: '4px' }}>
                 {selectedStore.name}
               </p>
@@ -773,6 +919,11 @@ export default function CheckoutPage() {
                 <span style={{ fontFamily: 'var(--gw-font)', fontSize: '12px', color: '#666' }}>{selectedStore.phone}</span>
               </div>
 
+              </>) : (
+                <p style={{ fontFamily: 'var(--gw-font)', fontSize: '13px', color: '#444', marginBottom: '12px', lineHeight: 1.6 }}>
+                  No branch chosen yet. <Link href="/cart" style={{ color: '#1A1A1A', fontWeight: 700 }}>Choose one in your basket</Link>.
+                </p>
+              )}
               <p style={{ fontFamily: 'var(--gw-font)', fontSize: '12px', color: '#888', lineHeight: 1.6, marginBottom: '12px' }}>
                 Your items will be delivered directly to this store for fitting.
               </p>

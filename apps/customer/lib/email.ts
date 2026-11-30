@@ -65,6 +65,7 @@ export interface OrderEmailData {
   fitCount:     number
   itemCount:    number
   storeName?:   string
+  fittingSlot?: string   // 'Thursday 26 November at 09:30'
 }
 
 
@@ -95,7 +96,7 @@ function orderConfirmationHtml(d: OrderEmailData): string {
     </tr>`
 
   const fulfil = d.fulfilMethod === 'fit'
-    ? `Fitting at <strong>${esc(d.storeName || 'your chosen Gripwell store')}</strong>${d.fitCount < d.itemCount ? ` · ${d.fitCount} of ${d.itemCount} fitted, ${d.itemCount - d.fitCount} to take home` : ` · all ${d.itemCount} fitted`}`
+    ? `Fitting at <strong>${esc(d.storeName || 'your chosen Gripwell store')}</strong>${d.fittingSlot ? `, <strong>${esc(d.fittingSlot)}</strong>` : ''}${d.fitCount < d.itemCount ? ` · ${d.fitCount} of ${d.itemCount} fitted, ${d.itemCount - d.fitCount} to take home` : ` · all ${d.itemCount} fitted`}`
     : `Pickup at <strong>${esc(d.storeName || 'your chosen Gripwell store')}</strong>`
 
   return `<!doctype html>

@@ -194,6 +194,8 @@ export function BookingsPage({ ctx }: { ctx: Ctx; nav?: any }) {
   const defaultStore = ctx.store || storeNames[0];
 
   const [rows, setRows] = useState<any[]>(ctx.scopeBy(D.bookings, "store"));
+  // Server truth wins when a refetch lands (the 60s pulse sees new checkout bookings).
+  React.useEffect(() => { setRows(ctx.scopeBy(D.bookings, "store")); }, [D.bookings]);
   const [q, setQ] = useState("");
   const [active, setActive] = useState<any>(null);
   const [rdDate, setRdDate] = useState("");
