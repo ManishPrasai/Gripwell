@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { prisma } from '@nova/database'
 import { recordPaidOrder } from '../../../../lib/record-order'
+import { contactOf, emailOrderConfirmation } from '../../../../lib/order-email'
+import { resolveOrderCustomerId } from '../../../lib/guest-cart'
 
 // ── Stripe server client (lazy) ───────────────────────────────────────────────
 // Both getStripe() and getWebhookSecret() defer env reads to request time so
@@ -116,10 +118,19 @@ export async function POST(req: NextRequest) {
 // fallback when it never comes back. Same code path (lib/record-order.ts), and
 // a lock per PaymentIntent makes the two safe to run at the same moment.
 async function handlePaymentIntentSucceeded(paymentIntent: Stripe.PaymentIntent) {
-  const r = await recordPaidOrder(paymentIntent)
+  // Contact details were stamped on the PI before paying; attribute the order
+  // to that customer, as the success route does.
+  const m = paymentIntent.metadata ?? {}
+  const contact = contactOf(paymentIntent)
+  const customerId = m.customerId
+    ? await resolveOrderCustomerId(contact.email, contact.name, m.customerId, String(m.contactPhone || ''))
+    : undefined
+  const r = await recordPaidOrder(paymentIntent, { customerId })
   if (!r) {
     console.warn(`[webhook/stripe] PI ${paymentIntent.id} succeeded (£${(paymentIntent.amount / 100).toFixed(2)}) but has no cart or customer to record — requires manual review.`)
     return
   }
   console.log(`[webhook/stripe] Order ${r.orderNumber} ${r.created ? 'created' : 'already recorded'} for PI ${paymentIntent.id}`)
+  // Only the route that created the order emails, so the customer gets one.
+  if (r.created) await emailOrderConfirmation(paymentIntent, r, contact)
 }

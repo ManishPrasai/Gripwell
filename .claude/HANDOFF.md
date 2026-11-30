@@ -206,4 +206,4 @@
 - Stripe test mode holds old incomplete PaymentIntents from critiques; harmless.
 
 ---
-_Last updated: 2026-11-30 by terminal CLI Claude Code (pushed checkout/stock work; deleted dead apps/customer/lib/auth-edge.ts which had a hardcoded fallback JWT secret)._
+_Last updated: 2026-11-30 by terminal CLI Claude Code. Order confirmation email now sent by whichever of success route / Stripe webhook creates the order (lib/order-email.ts; contact stamped on PI metadata as contactEmail/contactName/contactPhone). Webhook orders now attributed to the customer by email too. Fixed mojibake in apps/admin/lib/email.ts. Email path not yet tested end to end with Resend + stripe listen._

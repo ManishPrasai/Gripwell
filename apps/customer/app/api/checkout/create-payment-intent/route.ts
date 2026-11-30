@@ -41,6 +41,12 @@ export async function POST(req: NextRequest) {
     const storeId = String(body?.storeId || '').trim()
     const fitDate = String(body?.fitDate || '')
     const fitTime = String(body?.fitTime || '')
+    // Contact for the confirmation email, kept on the PI so the webhook can send it too.
+    const rawEmail = String(body?.email || '').trim().slice(0, 254)
+    const contactEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : ''
+    const contactName  = String(body?.name || '').trim().slice(0, 100)
+    const rawPhone     = String(body?.phone || '').trim()
+    const contactPhone = /^\+?[\d\s()-]{7,20}$/.test(rawPhone) ? rawPhone.replace(/\s+/g, ' ') : ''
 
     // ── 1. Fetch cart rows ────────────────────────────────────────────────────
     const cartItems = await prisma.cartItem.findMany({
@@ -174,6 +180,7 @@ export async function POST(req: NextRequest) {
         storeId:      store.id,
         fitDate:      fulfilMethod === 'fit' ? fitDate : '',
         fitTime:      fulfilMethod === 'fit' ? fitTime : '',
+        contactEmail, contactName, contactPhone,
       },
     })
 

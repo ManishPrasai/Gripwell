@@ -458,6 +458,8 @@ export default function CheckoutPage() {
         body:    JSON.stringify({
           vehicleType: fitting.vehicleType, method: fitting.method, storeId: fitting.storeId, fitCount: fitting.fitCount,
           fitDate: isFit ? fitDay : undefined, fitTime: isFit ? fitTime : undefined,
+          email: contact.email, name: `${contact.firstName} ${contact.lastName}`.trim(),
+          phone: contact.phone.trim() ? `${contact.prefix} ${contact.phone.trim()}` : '',
         }),
       })
       const data = await res.json()

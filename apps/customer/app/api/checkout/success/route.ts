@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { prisma } from '@nova/database'
-import { sendOrderConfirmation } from '../../../../lib/email'
 import { resolveCartCustomerId, resolveOrderCustomerId, attachGuestCookie } from '../../../lib/guest-cart'
-import { vatIncluded, fittingPositions } from '../../../../lib/fitting'
 import { recordPaidOrder, type Recorded } from '../../../../lib/record-order'
+import { contactOf, emailOrderConfirmation } from '../../../../lib/order-email'
 
 // STRIPE_SECRET_KEY is required here — this route decides whether an order
 // gets marked PAID, so unlike other best-effort Stripe lookups elsewhere, a
@@ -36,7 +35,6 @@ export async function POST(req: NextRequest) {
     const paymentIntentId  = b.paymentIntentId ?? null
     const contactEmail     = (b.email ?? '').trim()
     const contactName      = (b.name ?? '').trim() || 'Customer'
-    const storeName        = (b.storeName ?? '').trim()
     const rawPhone         = (b.phone ?? '').trim()
     const contactPhone     = /^\+?[\d\s()-]{7,20}$/.test(rawPhone) ? rawPhone.replace(/\s+/g, ' ') : ''
     const bodyNotes        = typeof b.notes === 'string' ? b.notes.trim().slice(0, 300) : ''
@@ -89,19 +87,11 @@ export async function POST(req: NextRequest) {
     const tyreSlugs  = cartItems.filter(i => i.productType === 'tyre').map(i => i.productId)
     const wheelSlugs = cartItems.filter(i => i.productType === 'wheel').map(i => i.productId)
 
-    type ProductRow = {
-      id: string; slug: string; price: { toString: () => string }; brand: string; model: string
-      tyreSize?: { width: number; profile: number; rimDiameter: number; loadIndex: number | null; speedRating: string | null } | null
-      diameter?: number; width?: unknown; pcd?: string
-    }
+    type ProductRow = { slug: string; price: { toString: () => string } }
 
     const [tyreRows, wheelRows]: [ProductRow[], ProductRow[]] = await Promise.all([
-      tyreSlugs.length
-        ? prisma.tyre.findMany({ where: { slug: { in: tyreSlugs } }, select: { id: true, slug: true, price: true, brand: true, model: true, tyreSize: { select: { width: true, profile: true, rimDiameter: true, loadIndex: true, speedRating: true } } } }) as Promise<ProductRow[]>
-        : Promise.resolve([] as ProductRow[]),
-      wheelSlugs.length
-        ? prisma.wheel.findMany({ where: { slug: { in: wheelSlugs } }, select: { id: true, slug: true, price: true, brand: true, model: true, diameter: true, width: true, pcd: true } }) as Promise<ProductRow[]>
-        : Promise.resolve([] as ProductRow[]),
+      tyreSlugs.length  ? prisma.tyre.findMany({ where: { slug: { in: tyreSlugs } }, select: { slug: true, price: true } })   : Promise.resolve([]),
+      wheelSlugs.length ? prisma.wheel.findMany({ where: { slug: { in: wheelSlugs } }, select: { slug: true, price: true } }) : Promise.resolve([]),
     ])
 
     const tyreMap  = new Map<string, ProductRow>(tyreRows.map(t  => [t.slug, t]))
@@ -122,13 +112,7 @@ export async function POST(req: NextRequest) {
     const notes = (m.notes || bodyNotes).slice(0, 300)
     const discountAmount = Number(m.discountCents || 0) / 100
     const fitting  = m.fittingCents != null ? Number(m.fittingCents) / 100 : 0
-    const fulfilMethod: 'fit' | 'pickup' = m.fulfilMethod === 'pickup' ? 'pickup' : 'fit'
-    const fitCount = m.fitCount != null ? Number(m.fitCount) : 0
-
-    // Prices are VAT-inclusive (lib/fitting.ts): VAT is the share inside the
-    // total, recorded for the invoice, never added on top.
     const total = Math.max(0, subtotal + fitting - discountAmount)
-    const VAT   = m.VATCents != null ? Number(m.VATCents) / 100 : Math.round(vatIncluded(total) * 100) / 100
 
     // ── 6b. The charged amount must match what this cart computes right now —
     //  otherwise the cart was mutated after payment (e.g. pay for one cheap
@@ -152,35 +136,10 @@ export async function POST(req: NextRequest) {
 
     console.log(`[checkout/success] Order ${orderNumber} created — £${total.toFixed(2)}`)
 
-    // ── 8. Order confirmation + invoice email (best-effort; never blocks) ─────
-    if (contactEmail) {
-      const emailItems = cartItems.map(item => {
-        const isTyre = item.productType === 'tyre'
-        const row    = isTyre ? tyreMap.get(item.productId) : wheelMap.get(item.productId)
-        const unit   = Number(row?.price ?? 0)
-        let sub = ''
-        if (isTyre && row?.tyreSize) {
-          const ts = row.tyreSize
-          sub = `${ts.width}/${ts.profile}R${ts.rimDiameter}${ts.loadIndex && ts.speedRating ? ` · ${ts.loadIndex}${ts.speedRating}` : ''}`
-        } else if (!isTyre && row) {
-          sub = `${row.diameter}"×${Number(row.width)} · ${row.pcd}`
-        }
-        return {
-          name: `${row?.brand ?? ''} ${row?.model ?? ''}`.trim() || (isTyre ? 'Tyre' : 'Wheel'),
-          sub, qty: item.quantity, unitPrice: unit, total: unit * item.quantity,
-        }
-      })
-      const itemCount = fittingPositions(cartItems)   // wheel positions, as fitting is charged
-      try {
-        await sendOrderConfirmation({
-          to: contactEmail, customerName: contactName, orderNumber, items: emailItems,
-          subtotal, VAT, fitting, discount: discountAmount, total,
-          fulfilMethod, fitCount: fitCount || itemCount, itemCount,
-          storeName: rec.fitting?.storeName || storeName || undefined,
-          fittingSlot: rec.fitting ? `${fittingDay(rec.fitting.date)} at ${rec.fitting.time}` : undefined,
-        })
-      } catch (e) { console.error('[checkout/success] confirmation email failed', e) }
-    }
+    // ── 8. Order confirmation email (best-effort; never throws). Only here when
+    //  this route created the order; otherwise the webhook already sent it.
+    const pi = contactOf(intent)
+    await emailOrderConfirmation(intent, rec, { email: contactEmail || pi.email, name: contactEmail ? contactName : pi.name })
 
     return attachGuestCookie(NextResponse.json(answer(rec)), guestId, isNew)
 
@@ -197,6 +156,3 @@ function answer(r: Recorded) {
     fitting: r.fitting, fittingLost: r.fittingLost,
   }
 }
-
-const fittingDay = (date: string) =>
-  new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' })
