@@ -1,8 +1,8 @@
-# Product
+~# Product
 
 <!-- impeccable:product-schema 1 -->
 
-> Written from the owner's init brief (2026-11-18) plus a repository scan. The structured interview could not run in that session, so facts marked *(inferred)* come from the code, not from the owner, and need confirming.
+> Written from the owner's init brief (2026-11-18) plus a repository scan. The structured interview could not run in that session, so facts marked _(inferred)_ come from the code, not from the owner, and need confirming.
 
 ## Platform
 
@@ -33,7 +33,8 @@ What a template shop cannot honestly claim: this is a real system, not a mock-up
 
 ## Capabilities and Constraints
 
-Confirmed in code *(inferred from the repo)*:
+Confirmed in code _(inferred from the repo)_:
+
 - Catalogue of tyres, wheels and tyre+wheel packages, searchable by size and by vehicle, with vehicle fitment data.
 - Cart (server-persisted when logged in) and Stripe Payment Intents checkout. Tyres default to a quantity of 4 and are capped at 8 per order, enforced in both cart and checkout API (`lib/order-rules.ts`).
 - Fitting booking against per-store slots, including guest booking. Fitting is priced per wheel position by vehicle type (passenger, SUV/4x4, commercial, truck), so 4 tyres + 4 wheels = 4 fittings (`lib/fitting.ts`).
@@ -44,6 +45,7 @@ Confirmed in code *(inferred from the repo)*:
 Resolved (2026-11-19): GBP with prices including 20% VAT; fictional tyre and wheel brands only; Gripwell and London throughout the user-facing app.
 
 Open decisions, to settle before the redesign ships:
+
 - **"Fitting included".** The brief says shoppers value fitting being included. The code shows fitting as a separate line (from £25 per wheel position), and the PDP total still leaves it out. Confirm the separate line and show the fitted total before checkout, or switch to fitted prices.
 - **Deploy target and database.** The repo has signs of Vercel (project CLAUDE.md), Cloudflare (`opennextjs-cloudflare` scripts) and a Vultr VPS (`lib/site.ts`). The only database is a local Docker Postgres; the old Supabase project is retired. A public demo needs a new hosted database. Not yet settled.
 
@@ -66,7 +68,7 @@ Open decisions, to settle before the redesign ships:
 - Store photos: five downloaded images in `public/images/stores/`; Islington and Greenwich have none.
 - Working system to point at: Stripe test checkout, admin dashboard, booking, warranty claims. Technical write-up in `portfolio-case-study.md` at the repo root (still uses the old name).
 - **Not on hand, so never invent:** customer reviews, ratings, testimonials, customer or sales numbers, press mentions, awards, or "trusted by" claims. Gripwell has no real customers. Any existing review components (such as `CustomerReviews.tsx`) show made-up content and must be removed or clearly marked as demo data.
-- Older images (hero, social, category, product) came from the previous brand. Check where each came from before reusing it *(inferred from REBRAND-ROADMAP.md Phase 3)*.
+- Older images (hero, social, category, product) came from the previous brand. Check where each came from before reusing it _(inferred from REBRAND-ROADMAP.md Phase 3)_.
 
 ## Product Principles
 
@@ -78,4 +80,4 @@ Open decisions, to settle before the redesign ships:
 
 ## Accessibility & Inclusion
 
-No product-specific standard was set. *(Inferred default:)* aim for WCAG 2.2 AA, because UK retail customers expect it and evaluators may check it, with special care on the checkout and booking forms used on phones.
+No product-specific standard was set. _(Inferred default:)_ aim for WCAG 2.2 AA, because UK retail customers expect it and evaluators may check it, with special care on the checkout and booking forms used on phones.

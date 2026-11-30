@@ -123,11 +123,12 @@ interface MutationConfig<TData> {
   run:        (ctx: MutationContext<TData>) => Promise<MutationResult>
 }
 
-type RouteContext = { params?: Promise<Record<string, string>> | Record<string, string> }
+// Next 15 always passes params as a Promise (an empty one on routes without segments).
+type RouteContext = { params: Promise<Record<string, string>> }
 
 /** Build a Next.js route handler that follows the write contract. */
 export function defineMutation<TData>(cfg: MutationConfig<TData>) {
-  return async (req: NextRequest, ctx?: RouteContext): Promise<NextResponse> => {
+  return async (req: NextRequest, ctx: RouteContext): Promise<NextResponse> => {
     try {
       const admin = await requireAdmin(req)
 
@@ -138,7 +139,7 @@ export function defineMutation<TData>(cfg: MutationConfig<TData>) {
         data = parsed.data as TData
       }
 
-      const params = ctx?.params ? await ctx.params : {}
+      const params = (await ctx?.params) ?? {}
       const ip = getIp(req)
 
       const out = await prisma.$transaction((tx) =>

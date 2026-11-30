@@ -5,8 +5,8 @@ import Link from 'next/link'
 import dynamic from 'next/dynamic'
 import { STORES, STORE_NETWORK_LABEL, NOVA_SWITCHBOARD, NOVA_SWITCHBOARD_HREF, telHref, fullAddress, directionsHref, type Store } from '../../../lib/stores'
 
-/* Leaflet touches `window` on import — client-only. The skeleton keeps the
-   section's height stable so the page doesn't jump when the map arrives. */
+/* Client-only: the Google Maps SDK touches `window` on import. The skeleton
+   keeps the section's height stable so the page doesn't jump when the map arrives. */
 const StoreMap = dynamic(() => import('./StoreMap'), {
   ssr: false,
   loading: () => <div style={{ width: '100%', height: '100%', background: '#EFEEE8' }} />,
@@ -78,8 +78,7 @@ export default function StoreLocator() {
             />
           </div>
 
-          {/* Sits above Leaflet's panes (which top out around z-index 800) so
-              the card is never swallowed by a tile or marker layer. */}
+          {/* Sits above the map's overlays so the card is never swallowed. */}
           <div
             style={{
               position: 'absolute', left: 'clamp(12px,2vw,20px)', bottom: 'clamp(12px,2vw,20px)', right: 'clamp(12px,2vw,20px)',

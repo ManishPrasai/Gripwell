@@ -13,7 +13,7 @@ import {
 import { C, FONT } from '../shop/tokens'
 import { NOVA_SWITCHBOARD, NOVA_SWITCHBOARD_HREF } from '../../../lib/stores'
 
-/* Leaflet touches `window` on import — client-only. */
+/* Google Maps touches `window` on import — client-only. */
 const StoreMap = dynamic(() => import('../locations/StoreMap'), {
   ssr: false,
   loading: () => <div style={{ width: '100%', height: '100%', background: C.greenSoft }} />,

@@ -14,6 +14,12 @@ import { prisma } from '@nova/database'
 
 const secret = new TextEncoder().encode(process.env.NEXTAUTH_SECRET || '')
 
+// Appointment status → bookings board column. COMPLETED and CANCELLED used to map
+// to names with no column, so those bookings vanished after a refresh.
+const BOOKING_COLUMN: Record<string, string> = {
+  PENDING: 'pending', CONFIRMED: 'pending', COMPLETED: 'progress', CANCELLED: 'done', NO_SHOW: 'done',
+}
+
 export async function GET(req: NextRequest) {
   try {
     /* Auth */
@@ -82,7 +88,9 @@ export async function GET(req: NextRequest) {
       prisma.order.findMany({
         where: isManager ? { storeId } : undefined,
         select: {
-          id: true, total: true, status: true, paymentStatus: true, stripePaymentIntentId: true, createdAt: true,
+          id: true, total: true, status: true, paymentStatus: true, stripePaymentIntentId: true, createdAt: true, notes: true,
+          // The fitting bay booked at checkout (lib/record-order.ts in the storefront).
+          appointments: { where: { status: { not: 'CANCELLED' } }, select: { date: true, timeSlot: true }, take: 1 },
           // Skip the 'fitting' service line — it has no tyre/wheel, and when it
           // sorted first the Orders page rendered a useless "Item ×1".
           items: {
@@ -96,15 +104,18 @@ export async function GET(req: NextRequest) {
         orderBy: { createdAt: 'desc' },
         take: 200,
       }),
+      // Today onwards, soonest first, so today's jobs lead. (Ordering by date desc
+      // filled the 200 with far-future bookings and today's never showed.)
+      // ponytail: a fixed 200 window; add date paging when a branch books more than that ahead.
       prisma.appointment.findMany({
-        where: isManager ? { storeId } : undefined,
+        where: { ...(isManager ? { storeId } : {}), date: { gte: todayStart } },
         select: {
-          id: true, notes: true, status: true, date: true, timeSlot: true,
+          id: true, notes: true, status: true, date: true, timeSlot: true, orderId: true,
           service: { select: { name: true, priceFrom: true } },
           store: { select: { name: true } },
           customer: { select: { firstName: true, lastName: true, phone: true } },
         },
-        orderBy: { date: 'desc' },
+        orderBy: [{ date: 'asc' }, { timeSlot: 'asc' }],
         take: 200,
       }),
       prisma.review.findMany({
@@ -210,7 +221,7 @@ export async function GET(req: NextRequest) {
     /* ── Orders ── */
     const orders = ordersRaw.map(o => ({
       id: o.id,
-      ref: `#${o.id.slice(0, 6).toUpperCase()}`,
+      ref: `GW-${o.id.slice(0, 8).toUpperCase()}`,   // the number the customer sees (storefront lib/record-order.ts)
       customer: `${o.customer.firstName} ${o.customer.lastName}`,
       email: o.customer.email,
       items: o.items.map(i => i.tyre ? `${i.tyre.brand} ${i.tyre.model} ×${i.quantity}` : i.wheel ? `${i.wheel.brand} ${i.wheel.model} ×${i.quantity}` : `Item ×${i.quantity}`).join(', '),
@@ -221,6 +232,10 @@ export async function GET(req: NextRequest) {
       hasStripe: !!o.stripePaymentIntentId,
       store: o.store?.name ?? '—',
       date: o.createdAt.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+      fitting: o.appointments[0]
+        ? `${o.appointments[0].date.toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' })} · ${o.appointments[0].timeSlot}`
+        : null,
+      notes: o.notes ?? '',
     }))
 
     /* ── Bookings (Appointments) ── */
@@ -232,8 +247,10 @@ export async function GET(req: NextRequest) {
       service: a.service.name,
       mech: 'TBA', mInit: 'TB', mAv: '#0EA5A5',
       store: a.store.name,
-      status: a.status.toLowerCase() === 'confirmed' ? 'pending' : a.status.toLowerCase(),
-      time: `${a.date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} · ${a.timeSlot}`,
+      // The board's columns: pending | progress (Complete) | ready (Rescheduled) | done (Cancelled).
+      status: BOOKING_COLUMN[a.status] ?? 'pending',
+      order: a.orderId ? `GW-${a.orderId.slice(0, 8).toUpperCase()}` : null,
+      time: `${a.date.toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' })} · ${a.timeSlot}`,
       price: Number(a.service.priceFrom),
       phone: a.customer.phone ?? '—',
     }))

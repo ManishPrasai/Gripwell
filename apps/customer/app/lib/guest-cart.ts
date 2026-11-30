@@ -53,7 +53,7 @@ export function attachGuestCookie(res: NextResponse, guestId: string, isNew: boo
    pattern already used in /api/auth/google/callback and /api/auth/register —
    if the email already belongs to a real registered customer, the order
    correctly attaches to that existing account instead of creating a new one. */
-export async function resolveOrderCustomerId(email: string, name: string, fallbackId: string): Promise<string> {
+export async function resolveOrderCustomerId(email: string, name: string, fallbackId: string, phone = ''): Promise<string> {
   const trimmed = email.trim().toLowerCase()
   if (!trimmed) return fallbackId
 
@@ -66,8 +66,11 @@ export async function resolveOrderCustomerId(email: string, name: string, fallba
       lastName:     rest.join(' '),
       email:        trimmed,
       passwordHash: 'guest:checkout',
+      phone:        phone || null,
     },
-    select: { id: true },
+    select: { id: true, phone: true },
   })
+  // Staff call this number about the fitting slot; never overwrite one already on file.
+  if (phone && !customer.phone) await prisma.customer.update({ where: { id: customer.id }, data: { phone } })
   return customer.id
 }

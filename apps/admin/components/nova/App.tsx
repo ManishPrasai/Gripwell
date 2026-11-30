@@ -25,6 +25,7 @@ const BB_TABS = [
   { key: "inventory", label: "Inventory", icon: "box" },
   { key: "reviews", label: "Reviews", icon: "star" },
   { key: "orders", label: "Orders & Sales", icon: "cart" },
+  { key: "bookings", label: "Bookings", icon: "calendar" },
   { key: "content", label: "Website", icon: "globe" },
   { key: "import", label: "Import", icon: "download" },
   { key: "settings", label: "Settings", icon: "settings" },

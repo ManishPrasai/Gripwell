@@ -14,6 +14,7 @@ import { prisma } from '@nova/database'
 import { requireAdmin, assertStoreScope, AdminError, badRequest, notFound, getIp } from '../../../../../../lib/mutation'
 import { logAction } from '../../../../../../lib/audit'
 import { getStripe } from '../../../../../../lib/stripe'
+import { releaseOrder } from '../../../../../../lib/release-order'
 
 const RefundSchema = z.object({
   amount: z.number().positive().optional(),
@@ -54,15 +55,22 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       stripeRefundId = refund.id
     }
 
-    // 2) Record the outcome in our DB.
+    // 2) Record the outcome in our DB. A full refund also frees the fitting
+    //    bay and puts the stock back (not if fitted; not twice if already cancelled).
     const newPaymentStatus = isFull ? 'REFUNDED' : 'PARTIALLY_REFUNDED'
-    const updated = await prisma.order.update({
-      where: { id: order.id },
-      data: {
-        paymentStatus: newPaymentStatus,
-        ...(isFull ? { status: 'REFUNDED' as const } : {}),
-      },
-      select: { id: true, status: true, paymentStatus: true },
+    const { updated, released } = await prisma.$transaction(async tx => {
+      const updated = await tx.order.update({
+        where: { id: order.id },
+        data: {
+          paymentStatus: newPaymentStatus,
+          ...(isFull ? { status: 'REFUNDED' as const } : {}),
+        },
+        select: { id: true, status: true, paymentStatus: true },
+      })
+      const released = isFull && order.status !== 'CANCELLED'
+        ? await releaseOrder(tx, order.id, { restock: order.status !== 'FITTED' })
+        : undefined
+      return { updated, released }
     })
     await prisma.orderStatusHistory.create({
       data: {
@@ -76,7 +84,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     await logAction({
       adminId: admin.id, action: 'ORDER_REFUNDED', entityType: 'Order', entityId: order.id,
       before: { status: order.status, paymentStatus: order.paymentStatus },
-      after:  { status: updated.status, paymentStatus: updated.paymentStatus, amount, stripeRefundId, manual: !order.stripePaymentIntentId },
+      after:  { status: updated.status, paymentStatus: updated.paymentStatus, amount, stripeRefundId, manual: !order.stripePaymentIntentId, ...released },
       ip: getIp(req),
     })
 

@@ -7,7 +7,50 @@
 ---
 
 ## Current focus
-**2026-11-20 (evening): Comp F built** at `docs/design/comps/f/index.html` from the brief `gripwell-comp-f-prompt.md` (repo root). It is an execution pass on D: same structure, D's flagged issues fixed. **Uncommitted**; awaiting the user's review. A–E untouched.
+**2026-11-25: Fitting slot at checkout + stock on paid orders, both reflected in admin. Done and verified end to end; committed + pushed to portfolio/gripwell-redesign 2026-11-30.**
+- **How an order is recorded:** `apps/customer/lib/record-order.ts` `recordPaidOrder()` is now the only path that records a paid order. Both `/api/checkout/success` and the Stripe webhook call it.
+  - One transaction does it all: order + items → stock decremented → Appointment booked → discount usage → cart cleared.
+  - An advisory lock per PaymentIntent stops success and webhook from both creating the order.
+  - A lock per branch+day stops a bay being double-booked.
+  - If the bay went while the customer paid: `claimTime()` books the next free start that day. If the day is full, the order gets a `[Staff]` note and the confirmation says the branch will call.
+  - Stock shortfalls from a race are clamped to 0 and noted as `[Staff]`.
+- **Removed:** `devStoreId()` from both routes. It filed every order under the stray `gripwell-camden` store; orders now go to the chosen branch.
+- **Slot maths is shared** by the board, the picker and the recorder:
+  - `lib/fitting-board.ts` `loadBooked()`, `hoursByWeekday()` and `loadStoreDays(storeId)`.
+  - `GET /api/fitting/slots?store=<DB id>`.
+  - Note: cart/checkout store ids are **DB ids**, not slugs (gw_fitting.storeId, gw_selected_store.id).
+- **Before payment** (`create-payment-intent`): `checkStock()` (lib/order-rules.ts) refuses short stock with a 409 and the item name. A fit order needs a free `fitDate`/`fitTime` (409 `slotTaken` → the picker reloads). PI metadata now has `storeId`, `fitDate` and `fitTime`.
+- **Checkout** has a new step 3, "Fitting Time" (fit only): day chips plus time chips (real radios, "1 bay left"). Payment is step 4. The sidebar no longer fakes Camden when no branch is chosen. The phone number now reaches the Customer row, only if it's empty.
+- **Confirmation** shows "Fitting booked: <day>, <time>" (the moved / lost variants too). The fitting time is also in the email.
+- **Seed:** `Tyre fitting & balancing` service added; the recorder find-or-creates it too.
+- **Admin:**
+  - Data route: order `fitting` + `notes`; order ref is now `GW-XXXXXXXX`, the same as the customer sees.
+  - Bookings link to the order. The board-column map is fixed (COMPLETED/CANCELLED used to vanish). Bookings show today onwards, soonest first (they used to be the 200 furthest-future).
+  - **Bookings is now in the nav.** BookingsPage resyncs on refetch.
+  - Orders table and drawer show the fitting slot and notes.
+  - `lib/release-order.ts`:
+    - Cancelling, or a full refund, cancels the appointment (the bay frees on the storefront) and restocks unless FITTED.
+    - A cancelled order can't be reopened.
+    - FITTED → appointment COMPLETED.
+  - `lib/mutation.ts` RouteContext: params is now a required Promise. This fixes a pre-existing Next type error that broke `next build` for every defineMutation route.
+- **Admin env:** `apps/admin/.env.local` DATABASE_URL/DIRECT_URL now point at the local Docker DB; the old Supabase lines are commented out. Login: the seeded super admin (see `seed.ts`), no MFA locally.
+- **Checks:** customer tsc clean, admin tsc clean, `npm test -w customer` 24/24 (new: claimTime, checkStock, plate).
+  - E2E in the browser with Stripe test card 4242, run twice:
+    - stock went 14→10
+    - the appointment was booked and the slot left the picker
+    - admin showed the order and booking
+    - admin Cancel freed the 11:30 bay and restocked to 14
+  - Live: order **GW-EA8C0100** (Second Tester, Camden today 12:30, Kova Ecoline 2 stock 10). Cancel it in admin to undo.
+  - The cancelled test order GW-FEB06062 remains.
+- **Not tested:** the webhook path locally (no `stripe listen`); the "moved"/"lost" race branches end to end (claimTime is unit-tested).
+- **TODO (user, 2026-11-25): tyre-size API.** The user will supply an API that returns the tyre size from Zyfy's plate data (make/model/year). Then the plate lookup → size goes through that API instead of `matchCar()` against the 22 seeded cars. Waiting on the user; don't build anything before it arrives.
+- **Leftovers spotted:**
+  - Admin shows `$` for money (Orders, revenue).
+  - The stray `gripwell-camden` store is still in the DB with its old orders.
+  - The old `/api/booking` route (no UI) sets `isAvailable=false` on full AppointmentSlots, and the board reads that as "blocked". Delete it, or align it, before anything uses it.
+  - A Next dev "Issues" badge in admin was not investigated.
+
+**Earlier, 2026-11-20 (evening): Comp F built** at `docs/design/comps/f/index.html` from the brief `gripwell-comp-f-prompt.md` (repo root). It is an execution pass on D: same structure, D's flagged issues fixed. **Uncommitted**; awaiting the user's review. A–E untouched.
 - Rebuild only F: `python docs/design/comps/build_comps.py docs/design/comps f`. Code is the "COMP F" block at the end of `build_comps.py` (`F_CSS`, `f_body`). `write()` gained `doc_title`; `comp_href()` now only links `index*.html` (E has a `credits.html`). Stage nav lists A–F.
 - Service photos (2026-11-20 round 2, user said the first set was dark and inconsistent). All six are now bright, modern daylight shots in `comps/assets/img`, credited in `CREDITS.md`:
   - `photo-tyre-change-on-jack-*` (Commons, cropped with sharp)
@@ -130,7 +173,23 @@
 - Money: `lib/fitting.ts` `quoteOrder` is the one quote (VAT-inclusive, fitting per wheel position); `lib/order-rules.ts` allows whole quantities 1–8 and refuses unknown, unpriced or retired items (cart API + create-payment-intent). Order notes go via PaymentIntent metadata → `Order.notes`.
 - Truth: fake proof, payment marks, stock claims, review form and service booking form removed ("Call us to book"); `/privacy` + `/terms` added; SALE removed.
 
+## Number plate lookup (2026-11-25, committed 2026-11-30)
+- How it works:
+  - The home Car tab has a "Number plate" field and a "Find car" button above make/model/year.
+  - `GET /api/vehicle/plate?reg=` is a server proxy to Zyfy (`https://zyfy.uk/v1/vehicle/{reg}`, header `X-Api-Key`).
+  - Zyfy returns make, model (DVSA) and `yearOfManufacture`, but **no tyre size**. `lib/plate.ts` `matchCar` maps the result to our seeded cars, and those cars' fitments give the size. Test: `lib/plate.test.mjs`. `npm test` passes 22/22.
+- Key: `ZYFY_API_KEY` in `apps/customer/.env.local` (gitignored). It is a **free plan: 100 lookups a month, 10 a minute**.
+  - The route caches each plate for 24h in memory and limits each IP to 6 lookups per 10 min.
+  - Per instance, so move both to Redis when hosted. The hosted deploy also needs the env var.
+- Verified live: AB12CDE is a 2017 Vauxhall Astra, which fills Vauxhall / Astra / 2017 and shows "Fits 205/55 R16". A cars-not-held message is shown otherwise.
+- The empty-car-list scare was Docker Desktop not running. Launch it, then run `docker start gripwell-postgres`.
+
 ## Open (not yet done)
+- **Engineering audit, 2026-11-25:** items 1 (slot at checkout) and 2 (stock) are DONE (see Current focus). Still open from that list:
+  - Account "Send reset link" and "Request changes" are fake (toast only). The admin "Forgot password?" is `href="#"`.
+  - Admin `/api/admin/data` returns `permAreas: []`, `sectionTypes: {}`, `pageSections: {}` and `blogs: []`, which overwrite the NOVA defaults, so the roles matrix and the website builder render empty.
+  - There is no rate limit on the customer auth, newsletter, warranty or chat routes.
+  - CI only runs `check-types`, on Node 20.
 - PDP total leaves out fitting (PRODUCT.md open decision "Fitting included").
 - Checkout: the step back is a `div role=button` (no keyboard); labels not linked to inputs; contrast (#999 greys); no `aria-invalid`.
 - Wheel photos (`public/images/wheel*`) show real logos. The user will supply replacements.
@@ -147,4 +206,4 @@
 - Stripe test mode holds old incomplete PaymentIntents from critiques; harmless.
 
 ---
-_Last updated: 2026-11-20 (late) by terminal CLI Claude Code (Comp F round 5 committed and pushed in 28f3d90; remote has moved to github.com/ManishPrasai/Gripwell)._
+_Last updated: 2026-11-30 by terminal CLI Claude Code (committed + pushed checkout fitting slot, stock, admin release, plate lookup)._

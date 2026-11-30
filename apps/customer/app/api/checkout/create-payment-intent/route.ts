@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import Stripe from 'stripe'
 import { prisma } from '@nova/database'
 import { computeDiscount } from '../../../../lib/discount'
-import { checkCartLines } from '../../../../lib/order-rules'
+import { checkCartLines, checkStock } from '../../../../lib/order-rules'
+import { loadStoreDays } from '../../../../lib/fitting-board'
 import { fittingRate, quoteOrderCents, isVehicleType, MIN_CHARGE_PENCE, type VehicleType } from '../../../../lib/fitting'
 import { resolveCartCustomerId, attachGuestCookie } from '../../../lib/guest-cart'
 
@@ -36,7 +37,10 @@ export async function POST(req: NextRequest) {
     const rawVehicle = String(body?.vehicleType || 'passenger')
     const vehicle = isVehicleType(rawVehicle) ? rawVehicle : 'passenger'
     const fulfilMethod = String(body?.method || 'fit') === 'pickup' ? 'pickup' : 'fit'
+    // The branch's database id, as the basket's store picker saves it.
     const storeId = String(body?.storeId || '').trim()
+    const fitDate = String(body?.fitDate || '')
+    const fitTime = String(body?.fitTime || '')
 
     // ── 1. Fetch cart rows ────────────────────────────────────────────────────
     const cartItems = await prisma.cartItem.findMany({
@@ -55,13 +59,13 @@ export async function POST(req: NextRequest) {
       tyreSlugs.length
         ? prisma.tyre.findMany({
             where:  { slug: { in: tyreSlugs }, isActive: true, deletedAt: null },
-            select: { slug: true, price: true },
+            select: { slug: true, price: true, stockQuantity: true, brand: true, model: true },
           })
         : [],
       wheelSlugs.length
         ? prisma.wheel.findMany({
             where:  { slug: { in: wheelSlugs }, isActive: true, deletedAt: null },
-            select: { slug: true, price: true },
+            select: { slug: true, price: true, stockQuantity: true, brand: true, model: true },
           })
         : [],
     ])
@@ -80,6 +84,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: check.error, unavailable: check.unavailable }, { status: check.status })
     }
     const lines = check.lines
+
+    // Enough on the shelf? Checked again (and taken off) when the order is recorded.
+    const stocked = (t: string, slug: string) => {
+      const r = (t === 'tyre' ? tyres : wheels).find(x => x.slug === slug)
+      return r && { stock: r.stockQuantity, name: `${r.brand} ${r.model}` }
+    }
+    const short = checkStock(lines, stocked)
+    if (short) return NextResponse.json(short, { status: short.status })
+
+    // ── 2b. Branch and fitting time ──────────────────────────────────────────
+    const store = storeId
+      ? await prisma.store.findFirst({
+          where:  { id: storeId, isActive: true, deletedAt: null },
+          select: { id: true, fittingPrices: { select: { vehicleType: true, price: true } } },
+        })
+      : null
+    if (!store) {
+      return NextResponse.json({ error: 'Choose a Gripwell branch in your basket first.' }, { status: 400 })
+    }
+    if (fulfilMethod === 'fit') {
+      // The same free-bay maths as the home board, so a time it offers is a time we take.
+      const days = await loadStoreDays(store.id)
+      const free = days?.days.find(d => d.date === fitDate)?.slots.some(s => s.time === fitTime)
+      if (!free) {
+        return NextResponse.json(
+          { error: fitDate ? 'That fitting time has just been taken. Choose another time.' : 'Choose a fitting time.', slotTaken: !!fitDate },
+          { status: 409 },
+        )
+      }
+    }
 
     // ── 3. Calculate total (same quote function the cart and checkout show) ──
     const subtotalCents = quoteOrderCents({ lines, fittingRate: 0, fit: false }).subtotalCents
@@ -103,15 +137,11 @@ export async function POST(req: NextRequest) {
     // ── 3c. Fitting (per-vehicle rate × items fitted). All prices include VAT;
     //  the VAT figure is the share inside the total, never added on top.
     //  Use the chosen store's overrides when present, else app-wide defaults.
+    // Same prices the board shows: the branch's overrides, else app-wide defaults.
     let storePrices: Partial<Record<VehicleType, number>> | null = null
-    if (storeId) {
-      const rows = await prisma.storeFittingPrice.findMany({
-        where: { storeId }, select: { vehicleType: true, price: true },
-      })
-      if (rows.length) {
-        storePrices = {}
-        for (const r of rows) if (isVehicleType(r.vehicleType)) storePrices[r.vehicleType] = Number(r.price)
-      }
+    if (store.fittingPrices.length) {
+      storePrices = {}
+      for (const r of store.fittingPrices) if (isVehicleType(r.vehicleType)) storePrices[r.vehicleType] = Number(r.price)
     }
     const rate = fittingRate(vehicle, storePrices)
     const { totalCents, vatCents: VATCents, fittingCents, fitCount } = quoteOrderCents({
@@ -141,6 +171,9 @@ export async function POST(req: NextRequest) {
         vehicleType:  vehicle,
         fulfilMethod,
         fitCount:     String(fitCount),
+        storeId:      store.id,
+        fitDate:      fulfilMethod === 'fit' ? fitDate : '',
+        fitTime:      fulfilMethod === 'fit' ? fitTime : '',
       },
     })
 

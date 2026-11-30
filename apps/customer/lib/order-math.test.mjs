@@ -3,7 +3,7 @@
 // and checkout call, so a pass here means the browser and the server agree.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isValidQuantity, checkCartLines } from './order-rules.ts'
+import { isValidQuantity, checkCartLines, checkStock } from './order-rules.ts'
 import { quoteOrder, quoteOrderCents, money } from './fitting.ts'
 
 // Server-side catalogue: the only source of prices.
@@ -109,4 +109,15 @@ test('deal prices keep their pence: £120.50 never shows as £121', () => {
   assert.equal(money(120.5, { whole: true }), '£120.50')
   assert.equal(money(25, { whole: true }), '£25')
   assert.equal(money(1234.5), '£1,234.50')
+})
+
+test('stock gate: enough passes, short or sold out names the item and the fix', () => {
+  const stock = { a: { stock: 4, name: 'Meridian Tour' }, b: { stock: 2, name: 'Kova Grip' }, c: { stock: 0, name: 'Zetland S' } }
+  const of = (_t, id) => stock[id]
+  assert.equal(checkStock([{ productType: 'tyre', productId: 'a', quantity: 4 }], of), null)
+  const short = checkStock([{ productType: 'tyre', productId: 'a', quantity: 4 }, { productType: 'tyre', productId: 'b', quantity: 4 }], of)
+  assert.equal(short.status, 409)
+  assert.deepEqual(short.unavailable, ['b'])
+  assert.match(short.error, /Only 2 of Kova Grip left/)
+  assert.match(checkStock([{ productType: 'tyre', productId: 'c', quantity: 1 }], of).error, /sold out/)
 })

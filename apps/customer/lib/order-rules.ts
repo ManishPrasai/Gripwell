@@ -81,3 +81,26 @@ export function checkCartLines(
     })),
   }
 }
+
+/**
+ * Stock gate, checked before the card is charged. `stockOf` gives units on hand
+ * and a name to show. Returns an error the shopper can act on, or null.
+ * (Two shoppers can still race for the last units; the order recorder then
+ * records the shortfall on the order for staff, because the money is taken.)
+ */
+export function checkStock(
+  lines: { productId: string; productType: string; quantity: number }[],
+  stockOf: (productType: string, productId: string) => { stock: number; name: string } | undefined,
+): { status: 409; error: string; unavailable: string[] } | null {
+  for (const l of lines) {
+    const s = stockOf(l.productType, l.productId)
+    if (!s || s.stock >= l.quantity) continue
+    return {
+      status: 409, unavailable: [l.productId],
+      error: s.stock <= 0
+        ? `${s.name} has just sold out. Remove it from your basket to continue.`
+        : `Only ${s.stock} of ${s.name} left. Change the quantity in your basket to ${s.stock} or fewer.`,
+    }
+  }
+  return null
+}

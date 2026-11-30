@@ -64,6 +64,38 @@
 .field select:disabled { background-color: var(--gw-paper); border-color: var(--gw-line); color: var(--gw-ink-3); opacity: .55; cursor: not-allowed; }
 .field select[aria-invalid='true'] { border-color: #B42318; border-width: 2px; }
 
+/* Number plate lookup (Car tab), above make/model/year */
+.plate { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.plateInput {
+  width: 100%;
+  height: 52px;
+  padding: 0 12px;
+  border: 1.5px solid var(--gw-ink-3);
+  border-radius: 10px;
+  background: var(--gw-surface);
+  font: 800 20px/1 var(--gw-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--gw-ink);
+}
+.plateInput::placeholder { color: var(--gw-ink-3); font-weight: 700; }
+.plateInput:focus-visible { outline: 3px solid var(--gw-ink); outline-offset: 1px; }
+.plateInput[aria-invalid='true'] { border-color: #B42318; border-width: 2px; }
+.plateGo {
+  min-height: 52px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--gw-ink);
+  color: var(--gw-paper);
+  font: 800 16px/1 var(--gw-font);
+  cursor: pointer;
+}
+.plateGo:disabled { opacity: .7; cursor: progress; }
+.plateGo:focus-visible { outline: 3px solid var(--gw-ink); outline-offset: 2px; }
+.plateMsg, .plateBad { margin: 2px 0 12px; font-size: 14px; line-height: 1.45; color: var(--gw-ink-2); }
+.plateBad { font-weight: 700; color: #B42318; }
+
 .hint {
   margin: 12px 0 0;
   font-size: 14px;

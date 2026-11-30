@@ -53,6 +53,7 @@ const STORE_HOURS = [
 ]
 
 const SERVICES = [
+  { name: 'Tyre fitting & balancing', description: 'Tyres fitted, balanced and valved in a branch bay, about an hour for a set of 4. Booked at checkout.', priceFrom: 25, durationMinutes: 60 },
   { name: 'Free MOT check',     description: 'Comprehensive pre-MOT certificate inspection to identify any issues before your official MOT test. Includes brakes, tyres, lights, steering and suspension.',         priceFrom: 0,   durationMinutes: 45  },
   { name: 'Free Safety Inspection', description: 'A thorough safety check of your vehicle covering tyres, brakes, lights, steering and fluid levels at no cost to you.',                                                       priceFrom: 0,   durationMinutes: 30  },
   { name: 'Manufacturer Service',   description: "Full manufacturer-scheduled service, stamped in your service book, to keep your new car warranty intact and your vehicle running at peak performance.",                                             priceFrom: 149, durationMinutes: 90  },
